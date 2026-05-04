@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>卓球ゲーム 🏓</title>
+
+<!-- PWA -->
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0a0a1a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="卓球">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  background:#0a0a1a; display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  min-height:100vh; overflow:hidden; touch-action:none; font-family:'Georgia',serif;
+}
+#scoreboard {
+  display:flex; align-items:center; gap:24px; padding:7px 28px;
+  background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.12);
+  border-radius:40px; margin-bottom:8px;
+}
+.slabel { font-size:10px; letter-spacing:2px; color:rgba(255,255,255,0.4); text-transform:uppercase; }
+.sval   { font-size:28px; font-weight:bold; min-width:34px; text-align:center; }
+#cscore { color:#ff4444; } #pscore { color:#44aaff; }
+.sdiv   { font-size:20px; color:rgba(255,255,255,0.2); }
+
+/* Game area: canvas + right buttons side by side */
+#gamearea {
+  display:flex; flex-direction:row; align-items:flex-end; gap:8px;
+}
+canvas { display:block; }
+
+/* Shot buttons — vertical column on the RIGHT, aligned to bottom */
+#side-btns {
+  display:flex; flex-direction:column; gap:8px;
+  padding-bottom:4px;
+}
+.sbtn {
+  width:62px; padding:12px 0; border:none; border-radius:11px; cursor:pointer;
+  font-size:10px; font-weight:bold; color:#fff; text-align:center; line-height:1.5;
+  user-select:none; -webkit-user-select:none;
+  transition: opacity .15s;
+  -webkit-tap-highlight-color: transparent;
+}
+.sbtn.off { opacity:0.22; }
+.sbtn.on  { box-shadow:0 0 14px rgba(255,255,255,0.5); }
+#bpush  { background:linear-gradient(135deg,#1a5faa,#103070); }
+#bcut   { background:linear-gradient(135deg,#7a4a00,#4a2a00); }
+#bsmash { background:linear-gradient(135deg,#aa1a1a,#601010); }
+
+/* Serve button + info below game area */
+#bottom-row { display:flex; align-items:center; gap:10px; margin-top:7px; }
+#info { font-size:11px; color:rgba(255,255,200,0.75); height:15px; flex:1; text-align:center; }
+#bserve {
+  padding:10px 20px; border:none; border-radius:11px; cursor:pointer;
+  font-size:10px; font-weight:bold; color:#fff; line-height:1.5;
+  background:linear-gradient(135deg,#2a7a2a,#185018);
+  user-select:none; -webkit-user-select:none;
+  transition: opacity .15s;
+  -webkit-tap-highlight-color: transparent;
+}
+#bserve.off { opacity:0.22; }
+#bserve.on  { box-shadow:0 0 14px rgba(255,255,255,0.5); }
+
+#overlay {
+  position:fixed; inset:0; background:rgba(0,0,0,0.86);
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  z-index:100; backdrop-filter:blur(6px);
+}
+#overlay h1  { font-size:34px; color:#fff; margin-bottom:6px; letter-spacing:3px; }
+#overlay .sub{ font-size:13px; color:rgba(255,255,255,0.45); margin-bottom:24px; letter-spacing:1px; }
+#overlay .res{ font-size:21px; margin-bottom:16px; }
+#sbtn {
+  background:linear-gradient(135deg,#1a6fff,#0044cc); color:#fff; border:none;
+  padding:12px 36px; font-size:15px; border-radius:50px; cursor:pointer; letter-spacing:2px;
+}
+#hint { margin-top:10px; font-size:11px; color:rgba(255,255,255,0.28); text-align:center; padding:0 18px; line-height:1.7; }
+</style>
+</head>
+<body>
+<div id="scoreboard">
+  <div style="text-align:center"><div class="slabel">CPU</div><div class="sval" id="cscore">0</div></div>
+  <div class="sdiv">—</div>
+  <div style="text-align:center"><div class="slabel">YOU</div><div class="sval" id="pscore">0</div></div>
+</div>
+<div id="gamearea">
+  <canvas id="c"></canvas>
+  <div id="side-btns">
+    <button class="sbtn off" id="bpush">つっつき<br>👇</button>
+    <button class="sbtn off" id="bcut">カット<br>✂️</button>
+    <button class="sbtn off" id="bsmash">スマッシュ<br>💥</button>
+  </div>
+</div>
+<div id="bottom-row">
+  <button id="bserve" class="off">サーブ 🏓</button>
+  <div id="info">🏓 ラケットを動かしてサーブ！</div>
+</div>
+<div id="overlay">
+  <h1>🏓 卓球</h1>
+  <div class="sub">TABLE TENNIS</div>
+  <div class="res" id="res"></div>
+  <button id="sbtn" onclick="startGame()">START GAME</button>
+  <div id="hint">ラケットを動かしてサーブ位置を決める！<br>ボールが来たらボタンで打つ・2点でサーブ交代</div>
+</div>
+
+<script>
+// ── Canvas setup ──────────────────────────────────────────
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const MAX_W=265, ASPECT=1.8;
+let W, H;
+(function(){
+  const vw=window.innerWidth, vh=window.innerHeight-200;
+  W = vw/vh < 1/ASPECT ? Math.min(vw-10,MAX_W) : Math.min(vh/ASPECT,MAX_W);
+  H = W*ASPECT; cv.width=W; cv.height=H;
+})();
+
+// ── Layout ────────────────────────────────────────────────
+//
+//  Screen Y=0 (top) ──────────────────
+//  CPY  (CPU racket, outside table)
+//  TT   (table top edge)
+//  ───────── CPU half ─────────────────
+//  NET  (net line)
+//  ───────── Player half ──────────────
+//  TB   (table bottom edge)
+//  PLY  (player racket, outside table)
+//  Screen Y=H (bottom) ───────────────
+//
+//  bvy < 0  →  ball moves UP   (toward CPU)
+//  bvy > 0  →  ball moves DOWN (toward player)
+//
+const ZONE = H * 0.13;
+const TT   = ZONE;           // table top    (small Y, near CPU)
+const TB   = H - ZONE;       // table bottom (large Y, near player)
+const NET  = TT + (TB-TT)/2; // net Y
+const NH   = 10;
+const PLY  = TB + ZONE*0.52; // player racket Y
+const CPY  = TT - ZONE*0.52; // cpu    racket Y
+const RX=W*0.11, RY=W*0.060;
+const HL=W*0.095, HW=W*0.030;
+const BR=6.5;
+
+// ── Game state ────────────────────────────────────────────
+let running=false, ps=0, cs=0, total=0;
+const WIN=11, SERVES=2;
+let sOwner='player';
+let prx=W/2;      // player racket X
+let crx=W/2;      // cpu    racket X
+let bx, by, bvx, bvy, bsp;
+let bon=false;    // ball in play
+
+/*
+  PHASE — what is expected to happen NEXT to the ball:
+
+  'WAIT'   : nothing in play
+  'P1'     : player hit/served → ball going UP (bvy<0)
+              waiting for it to cross TB downward... 
+
+  Hmm. Let me think very carefully.
+
+  Player is at PLY (Y ≈ H-55). Table bottom is TB (Y ≈ H-80).
+  PLY > TB (player is below table bottom).
+
+  Player hits ball: bvy = -8 (going UP = Y decreases each frame).
+  Ball starts at by = PLY-RY-BR ≈ H-100.
+  
+  Each frame: by += bvy  →  by decreases  →  ball moves UP on screen.
+
+  Sequence:
+  1. Ball goes UP from PLY. First it will pass through TB (Y=H-80).
+     at that moment by ≈ TB. bvy still < 0 (still going up).
+     This is the "own bounce" on player's half.
+     Detection: ball was below TB, now crosses TB going up.
+     → by <= TB  while bvy < 0  (and ball was previously > TB)
+  
+  2. Ball continues UP, passes NET (Y=H/2).
+     This is just a visual marker. Ball goes through it.
+  
+  3. Ball continues UP, reaches CPU zone (by ≈ CPY).
+     CPU intercepts and hits: bvy becomes POSITIVE (going DOWN).
+  
+  4. CPU ball goes DOWN from CPY. Passes TT (Y=ZONE ≈ 80).
+     This is CPU's "own bounce".
+     Detection: by >= TT  while bvy > 0  (ball crosses TT going down)
+  
+  5. Ball continues DOWN, passes NET.
+  
+  6. Ball continues DOWN, reaches TB. Player side bounce.
+     Detection: by >= TB  while bvy > 0
+  
+  7. Ball continues DOWN toward PLY. Player hits (button press).
+     bvy becomes NEGATIVE again.
+
+  NET FAULT:
+  Ball should clear the net. In real table tennis, if ball hits net it's a fault.
+  In our game, ball always passes through NET Y position (no collision).
+  We DON'T want net faults for now — just make the game playable.
+  Remove all net fault detection.
+
+  OUT OF BOUNDS:
+  - Ball goes UP past CPY and player doesn't intercept → player scores
+  - Ball goes DOWN past PLY and cpu doesn't intercept → cpu scores
+  - Ball goes sideways off screen: if by < NET → cpu half → cpu scores; if by > NET → player half → player scores
+*/
+
+let phase = 'WAIT';
+// Track if own-bounce has happened this shot
+let ownBounced = false;
+
+const SHOTS = {
+  push:  { vy:-8.0,  vx:2.8, sp:-1.5, label:'つっつき 👇' },
+  cut:   { vy:-7.5,  vx:2.2, sp:-3.5, label:'カット ✂️'  },
+  smash: { vy:-13.0, vx:4.0, sp: 2.5, label:'スマッシュ 💥'},
+};
+
+let flashP=0, flashC=0, trail=[], sparks=[];
+const info = document.getElementById('info');
+
+// ── Game control ──────────────────────────────────────────
+function startGame(){
+  ps=0; cs=0; total=0; sOwner='player';
+  document.getElementById('overlay').style.display='none';
+  running=true; nextRound(); loop();
+}
+
+function nextRound(){
+  bon=false; trail=[]; sparks=[]; phase='WAIT'; ownBounced=false;
+  crx=W/2;
+  info.textContent = sOwner==='player' ? '🏓 ラケットを動かしてサーブ！' : '🏓 CPUのサーブ';
+  refreshBtns();
+  if(sOwner==='cpu') setTimeout(cpuServe, 600);
+}
+
+function cpuServe(){
+  if(!running || phase!=='WAIT') return;
+  bx = crx + (Math.random()-0.5)*W*0.15;
+  by = CPY + RY + BR + 1;
+  bvx = (Math.random()-0.5)*1.2;
+  bvy = 8.0;   // going DOWN toward player
+  bsp = 0; bon=true; ownBounced=false; phase='CPU_SHOT';
+}
+
+function playerServe(){
+  if(phase!=='WAIT' || sOwner!=='player') return;
+  bx  = prx;
+  by  = PLY - RY - BR - 1;
+  bvx = (Math.random()-0.5)*1.0;
+  bvy = -9.0;  // going UP toward CPU
+  bsp = 0; bon=true; ownBounced=false; phase='PLY_SHOT';
+  flash('サーブ 🏓');
+}
+
+function playerHit(type){
+  if(phase!=='PLY_WAIT' || !bon) return;
+  // Generous hit zone — ball just needs to be in lower half
+  if(by < NET) return; // ball not on player's side yet
+  const s = SHOTS[type];
+  const off = Math.max(-1, Math.min(1, (bx-prx)/RX));
+  bvx = off*s.vx + (Math.random()-0.5)*0.3;
+  bvy = s.vy;  // negative = going UP
+  bsp = s.sp + off*1.5;
+  by  = PLY - RY - BR;
+  ownBounced = false;
+  phase = 'PLY_SHOT';
+  flashP = 10;
+  flash(s.label);
+}
+
+function pressBtn(t){
+  // Visual
+  const el=document.getElementById('b'+t);
+  if(el){ el.style.filter='brightness(2.5)'; el.style.transform='scale(0.88)'; setTimeout(()=>{el.style.filter='';el.style.transform='';},160); }
+  if(t==='serve') { playerServe(); return; }
+  playerHit(t);
+}
+
+function flash(txt){ info.textContent=txt; setTimeout(()=>refreshInfo(),1000); }
+function refreshInfo(){ info.textContent = sOwner==='player'?'🏓 あなたのサーブ':'🏓 CPUのサーブ'; }
+
+function cpuStrike(){
+  const off = Math.max(-1, Math.min(1, (bx-crx)/RX));
+  // CPU miss: if ball is far from CPU racket, CPU fails to return
+  const dist = Math.abs(bx - crx);
+  const missChance = Math.min(0.45, 0.10 + dist / (RX * 3));
+  if(Math.random() < missChance){
+    // CPU missed! Player scores
+    point('player'); return;
+  }
+  const r = Math.random();
+  if(r<0.3)      { bvy=8.0;  bvx=off*2.5+(Math.random()-.5)*.8;  bsp=off*2; }
+  else if(r<0.6) { bvy=7.5;  bvx=off*2.0+(Math.random()-.5)*1.2; bsp=-1.8+off; }
+  else if(r<0.85){ bvy=8.5;  bvx=off*3.0+(Math.random()-.5)*.6;  bsp=off*3; }
+  else           { bvy=12.0; bvx=off*2.0+(Math.random()-.5)*1.5;  bsp=off*1.5; }
+  bx=crx; by=CPY+RY+BR; ownBounced=false; phase='CPU_SHOT'; flashC=10;
+}
+
+function point(who){
+  bon=false; trail=[]; phase='WAIT'; ownBounced=false;
+  who==='cpu' ? cs++ : ps++;
+  total++;
+  document.getElementById('cscore').textContent=cs;
+  document.getElementById('pscore').textContent=ps;
+  if(ps>=WIN||cs>=WIN){
+    running=false;
+    const r=document.getElementById('res');
+    ps>=WIN?(r.textContent='🎉 あなたの勝ち！',r.style.color='#44ffaa'):(r.textContent='😤 CPUの勝ち...',r.style.color='#ff6666');
+    document.getElementById('sbtn').textContent='もう一度';
+    document.getElementById('overlay').style.display='flex';
+    return;
+  }
+  sOwner = (Math.floor(total/SERVES)%2===0)?'player':'cpu';
+  crx=W/2;
+  setTimeout(nextRound, 500);
+}
+
+// ── CPU movement ──────────────────────────────────────────
+function updateCPU(){
+  if(!bon) return;
+  // CPU is beatable — doesn't always catch the ball
+  const spd = 2.8 + Math.min(total,14)*0.08;
+  crx = crx<bx-2 ? Math.min(crx+spd,bx) : crx>bx+2 ? Math.max(crx-spd,bx) : crx;
+}
+
+// ── Bounce (visual only, same direction) ─────────────────
+function doBounce(surfY){
+  by = surfY;
+  // Speed reduces slightly, direction unchanged
+  bvy *= 0.78;
+  bvx *= 0.88;
+  bsp *= 0.62;
+  spawnSpark(bx, surfY);
+}
+
+function spawnSpark(x,y){
+  for(let i=0;i<5;i++){
+    const a=Math.random()*Math.PI, s=0.7+Math.random()*1.6;
+    sparks.push({x,y,vx:Math.cos(a)*s*(Math.random()>.5?1:-1),vy:-Math.abs(Math.sin(a)*s*.5),life:1});
+  }
+}
+
+// ── Ball physics ──────────────────────────────────────────
+function updateBall(){
+  if(!bon) return;
+  trail.push({x:bx,y:by}); if(trail.length>14) trail.shift();
+
+  bvx += bsp*0.010; bsp*=0.988;
+  bx+=bvx; by+=bvy;
+
+  // ── Side out ──────────────────────────────────────────
+  if(bx<-60||bx>W+60){
+    // PLY_SHOT/PLY_WAIT = player shot the ball
+    //   ball out on CPU half (by<NET) = player scores (great angle shot)
+    //   ball out on player half (by>NET) = cpu scores (player's mistake)
+    // CPU_SHOT = cpu shot the ball
+    //   ball out on player half (by>NET) = cpu scores
+    //   ball out on cpu half (by<NET) = player scores
+    if(phase==='PLY_SHOT'){
+      point(by<NET ? 'player' : 'cpu'); return;
+    } else {
+      point(by>NET ? 'cpu' : 'player'); return;
+    }
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  PLY_SHOT : player hit, ball going UP (bvy < 0)
+  //  Wait for own-bounce at TB, then continue up to CPU
+  // ══════════════════════════════════════════════════════
+  if(phase==='PLY_SHOT'){
+    // Own bounce: ball crosses TB going up
+    if(!ownBounced && bvy<0 && by<=TB){
+      doBounce(TB);
+      ownBounced=true;
+      return;
+    }
+    // CPU intercept: ball reaches CPU racket area
+    if(bvy<0 && by<=CPY+RY+BR+20){
+      cpuStrike(); return;
+    }
+    // Ball flew past CPU → player scores (good shot!)
+    if(by < CPY-60){ point('player'); return; }
+    // Ball fell back to player without reaching CPU → cpu scores (player's mistake)
+    if(bvy>0 && by>PLY+RY+40){ point('cpu'); return; }
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  CPU_SHOT : cpu hit, ball going DOWN (bvy > 0)
+  //  Wait for own-bounce at TT, then continue down to player
+  // ══════════════════════════════════════════════════════
+  if(phase==='CPU_SHOT'){
+    // Own bounce: ball crosses TT going down
+    // Ball going down: by increasing. Crosses TT when by goes from <TT to >=TT
+    if(!ownBounced && bvy>0 && by>=TT){
+      doBounce(TT);
+      ownBounced=true;
+      // bvy stays positive (still going down)
+      return;
+    }
+    // Player bounce: ball hits TB on its way to player
+    if(ownBounced && bvy>0 && by>=TB){
+      by=TB;
+      // Don't slow down much — ball must reach player racket at PLY
+      bvx*=0.88; bsp*=0.62;
+      // Keep bvy positive and strong enough to reach PLY
+      if(Math.abs(bvy)<4.0) bvy=4.0; // minimum speed to reach player
+      spawnSpark(bx,TB);
+      phase='PLY_WAIT'; return;
+    }
+    // Ball flew way past player without bouncing
+    if(by > PLY+RY+60){ point('cpu'); return; }
+    // Ball flew back up (shouldn't happen)
+    if(bvy<0 && by<CPY-60){ point('player'); return; }
+  }
+
+  // ══════════════════════════════════════════════════════
+  //  PLY_WAIT : ball bounced on player side, continuing DOWN
+  //  Player must press a button to hit before ball passes PLY
+  // ══════════════════════════════════════════════════════
+  if(phase==='PLY_WAIT'){
+    // Ball passed player racket area without being hit → CPU scores
+    if(by > PLY+RY+60){ point('cpu'); return; }
+    if(by < TB-20){ point('cpu'); return; }
+  }
+}
+
+function updateSparks(){
+  sparks = sparks.filter(s=>s.life>0.05);
+  sparks.forEach(s=>{ s.x+=s.vx; s.y+=s.vy; s.vy+=0.08; s.life-=0.055; });
+}
+
+// ── Button state ──────────────────────────────────────────
+function refreshBtns(){
+  const canHit   = phase==='PLY_WAIT' && bon;
+  const canServe = phase==='WAIT' && sOwner==='player';
+  ['push','cut','smash'].forEach(id=>{
+    const el=document.getElementById('b'+id);
+    el.classList.toggle('off',!canHit); el.classList.toggle('on',canHit);
+  });
+  const se=document.getElementById('bserve');
+  se.classList.toggle('off',!canServe); se.classList.toggle('on',canServe);
+}
+
+// ── Draw ──────────────────────────────────────────────────
+function draw(){
+  // Background
+  cx.fillStyle='#0a0a1a'; cx.fillRect(0,0,W,H);
+  // Floor zones
+  let g=cx.createLinearGradient(0,TB,0,H); g.addColorStop(0,'#0e1c2e'); g.addColorStop(1,'#070e18');
+  cx.fillStyle=g; cx.fillRect(0,TB,W,H-TB);
+  g=cx.createLinearGradient(0,0,0,TT); g.addColorStop(0,'#070e18'); g.addColorStop(1,'#0e1c2e');
+  cx.fillStyle=g; cx.fillRect(0,0,W,TT);
+
+  drawTable();
+  drawSparks();
+  drawRacket(crx,CPY,false);
+  drawRacket(prx,PLY,true);
+  if(bon) drawBall();
+  if(!bon && phase==='WAIT' && sOwner==='player') drawServeBall();
+
+  refreshBtns();
+}
+
+function drawTable(){
+  const d=12;
+  // 3D edges
+  cx.beginPath(); cx.moveTo(0,TB); cx.lineTo(W,TB); cx.lineTo(W+d,TB+d); cx.lineTo(-d,TB+d); cx.closePath(); cx.fillStyle='#002060'; cx.fill();
+  cx.beginPath(); cx.moveTo(0,TT); cx.lineTo(W,TT); cx.lineTo(W+d,TT-d); cx.lineTo(-d,TT-d); cx.closePath(); cx.fillStyle='#002468'; cx.fill();
+  // Surface
+  const sg=cx.createLinearGradient(0,TT,0,TB);
+  sg.addColorStop(0,'#1255a8'); sg.addColorStop(0.5,'#1670cc'); sg.addColorStop(1,'#1255a8');
+  cx.fillStyle=sg; cx.fillRect(0,TT,W,TB-TT);
+  // Player side glow when waiting for hit
+  if(phase==='PLY_WAIT'&&bon){ cx.fillStyle='rgba(68,170,255,0.09)'; cx.fillRect(0,NET+NH,W,TB-NET-NH); }
+  // White lines top/bottom
+  cx.strokeStyle='#fff'; cx.lineWidth=2;
+  cx.beginPath(); cx.moveTo(0,TT); cx.lineTo(W,TT); cx.stroke();
+  cx.beginPath(); cx.moveTo(0,TB); cx.lineTo(W,TB); cx.stroke();
+  // Center dashed
+  cx.setLineDash([6,5]); cx.strokeStyle='rgba(255,255,255,0.18)'; cx.lineWidth=1;
+  cx.beginPath(); cx.moveTo(W/2,TT); cx.lineTo(W/2,TB); cx.stroke(); cx.setLineDash([]);
+  // Net shadow
+  cx.fillStyle='rgba(0,0,0,0.3)'; cx.fillRect(0,NET+2,W,NH+2);
+  // Net body
+  const ng=cx.createLinearGradient(0,NET,0,NET+NH); ng.addColorStop(0,'#fff'); ng.addColorStop(1,'#aaa');
+  cx.fillStyle=ng; cx.fillRect(0,NET,W,NH);
+  cx.strokeStyle='rgba(110,110,110,0.5)'; cx.lineWidth=0.5;
+  for(let x=7;x<W;x+=7){ cx.beginPath(); cx.moveTo(x,NET); cx.lineTo(x,NET+NH); cx.stroke(); }
+  // Net posts
+  cx.fillStyle='#c0c0c0'; cx.fillRect(-4,NET-5,6,NH+10); cx.fillRect(W-1,NET-5,6,NH+10);
+}
+
+function drawRacket(x,y,isP){
+  const fl=isP?flashP>0:flashC>0;
+  cx.save(); cx.translate(x,y); if(!isP)cx.rotate(Math.PI); cx.rotate(0.12);
+  // shadow
+  cx.save(); cx.translate(3,5); cx.fillStyle='rgba(0,0,0,0.2)';
+  cx.beginPath(); cx.roundRect(-HW/2,RY-2,HW,HL+2,4); cx.fill();
+  cx.beginPath(); cx.ellipse(0,0,RX,RY,0,0,Math.PI*2); cx.fill(); cx.restore();
+  // handle
+  const hg=cx.createLinearGradient(-HW/2,0,HW/2,0);
+  hg.addColorStop(0,'#4a2808'); hg.addColorStop(0.4,'#8b5e2a'); hg.addColorStop(0.6,'#a07030'); hg.addColorStop(1,'#4a2808');
+  cx.fillStyle=hg; cx.beginPath(); cx.roundRect(-HW/2,RY-3,HW,HL+4,4); cx.fill();
+  cx.strokeStyle='rgba(0,0,0,0.2)'; cx.lineWidth=0.8;
+  for(let i=0;i<5;i++){ const gy=RY+3+i*(HL*0.17); cx.beginPath(); cx.moveTo(-HW/2+2,gy); cx.lineTo(HW/2-2,gy); cx.stroke(); }
+  // blade outer ring
+  cx.beginPath(); cx.ellipse(0,0,RX+2.5,RY+2.5,0,0,Math.PI*2); cx.fillStyle='#111'; cx.fill();
+  // red face
+  const fc=fl?'#ff9977':(isP?'#cc1111':'#aa0000');
+  const rg=cx.createRadialGradient(-RX*.18,-RY*.22,2,0,0,RX);
+  rg.addColorStop(0,fl?'#ffaa88':(isP?'#e02222':'#cc1111')); rg.addColorStop(0.55,fc); rg.addColorStop(1,fl?'#cc4422':(isP?'#880000':'#660000'));
+  cx.beginPath(); cx.ellipse(0,0,RX,RY,0,0,Math.PI*2); cx.fillStyle=rg; cx.fill();
+  cx.beginPath(); cx.ellipse(0,0,RX,RY,0,0,Math.PI*2); cx.strokeStyle='#181818'; cx.lineWidth=2.8; cx.stroke();
+  // texture
+  cx.save(); cx.beginPath(); cx.ellipse(0,0,RX,RY,0,0,Math.PI*2); cx.clip();
+  cx.strokeStyle='rgba(0,0,0,0.07)'; cx.lineWidth=1;
+  for(let li=-4;li<=4;li++){ cx.beginPath(); cx.moveTo(li*RX*.25,-RY); cx.lineTo(li*RX*.25,RY); cx.stroke(); }
+  cx.restore();
+  cx.beginPath(); cx.ellipse(-RX*.22,-RY*.25,RX*.18,RY*.13,-0.25,0,Math.PI*2); cx.fillStyle='rgba(255,255,255,.17)'; cx.fill();
+  cx.restore();
+  if(isP){if(flashP>0)flashP--;}else{if(flashC>0)flashC--;}
+}
+
+function drawBall(){
+  // trail
+  for(let i=0;i<trail.length;i++){
+    const t=trail[i], a=(i/trail.length)*0.18, tr=BR*(0.3+0.7*(i/trail.length));
+    cx.beginPath(); cx.arc(t.x,t.y,tr,0,Math.PI*2); cx.fillStyle=`rgba(255,255,200,${a})`; cx.fill();
+  }
+  // shadow on nearest surface
+  const nearY=by<NET?TT:TB, dist=Math.abs(by-nearY);
+  const sA=Math.max(0,0.32-dist/160), sS=Math.max(0.2,1-dist/220);
+  if(sA>0.02){ cx.fillStyle=`rgba(0,0,0,${sA})`; cx.beginPath(); cx.ellipse(bx,nearY,BR*sS*1.5,BR*.32,0,0,Math.PI*2); cx.fill(); }
+  // ball body
+  const bg=cx.createRadialGradient(bx-BR*.32,by-BR*.32,BR*.05,bx,by,BR);
+  bg.addColorStop(0,'#fff'); bg.addColorStop(0.45,'#f5f5ed'); bg.addColorStop(1,'#d8d8cc');
+  cx.beginPath(); cx.arc(bx,by,BR,0,Math.PI*2); cx.fillStyle=bg; cx.fill();
+  cx.strokeStyle='rgba(0,0,0,0.12)'; cx.lineWidth=0.7; cx.beginPath(); cx.arc(bx,by,BR,0,Math.PI*2); cx.stroke();
+  cx.beginPath(); cx.arc(bx-BR*.3,by-BR*.3,BR*.23,0,Math.PI*2); cx.fillStyle='rgba(255,255,255,.7)'; cx.fill();
+  // pulse ring when player should hit
+  if(phase==='PLY_WAIT'){ const p=Math.sin(Date.now()/100)*3; cx.beginPath(); cx.arc(bx,by,BR+5+p,0,Math.PI*2); cx.strokeStyle='rgba(68,200,255,.55)'; cx.lineWidth=1.5; cx.stroke(); }
+}
+
+function drawServeBall(){
+  // ghost ball showing where serve will start
+  cx.beginPath(); cx.arc(prx, PLY-RY-BR-1, BR,0,Math.PI*2);
+  cx.fillStyle='rgba(255,255,255,0.38)'; cx.fill();
+  cx.strokeStyle='rgba(255,255,255,0.22)'; cx.lineWidth=1; cx.stroke();
+}
+
+function drawSparks(){
+  sparks.forEach(s=>{ cx.beginPath(); cx.arc(s.x,s.y,2,0,Math.PI*2); cx.fillStyle=`rgba(255,240,130,${s.life*.7})`; cx.fill(); });
+}
+
+// ── Main loop ─────────────────────────────────────────────
+function loop(){
+  if(!running) return;
+  updateCPU(); updateBall(); updateSparks(); draw();
+  requestAnimationFrame(loop);
+}
+
+// ── Input ─────────────────────────────────────────────────
+function getX(clientX){ return Math.max(0,Math.min(W, clientX-cv.getBoundingClientRect().left)); }
+
+cv.addEventListener('touchstart', e=>{ e.preventDefault(); prx=getX(e.touches[0].clientX); },{passive:false});
+cv.addEventListener('touchmove',  e=>{ e.preventDefault(); prx=getX(e.touches[0].clientX); },{passive:false});
+cv.addEventListener('mousemove',  e=>{ prx=getX(e.clientX); });
+
+// Shot buttons (right side) + serve button
+['bserve','bpush','bcut','bsmash'].forEach(id=>{
+  const el=document.getElementById(id);
+  if(!el) return;
+  const t=id.replace('b','');
+  // Use both touchend and mousedown for reliable response
+  el.addEventListener('touchend',e=>{ e.preventDefault(); e.stopPropagation(); pressBtn(t); },{passive:false});
+  el.addEventListener('touchstart',e=>{ e.preventDefault(); e.stopPropagation(); },{passive:false});
+  el.addEventListener('mousedown', e=>{ e.preventDefault(); pressBtn(t); });
+});
+
+draw();
+</script>
+
+<script>
+// PWA Service Worker 登録
+if('serviceWorker' in navigator){
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js')
+      .then(() => console.log('SW registered'))
+      .catch(e => console.log('SW error:', e));
+  });
+}
+</script>
+</body>
+</html>
